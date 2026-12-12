@@ -28,15 +28,17 @@ jobs:
           echo "ci ok"
 
   # Pinned conformance gate. The frozen apiproxy contract is asserted against a
-  # LIVE standalone facade stack, so it needs Docker to build and boot the stack.
-  # The kit is single-sourced in the gateway repo (litestartup-com/dsh-api-gateway)
-  # and pinned by commit for reproducibility — bump deliberately, never float.
+  # live facade. The kit is single-sourced in the gateway repo
+  # (litestartup-com/dsh-api-gateway) and pinned by commit for reproducibility —
+  # bump deliberately, never float.
   #
-  # The 'dev' Gitea runner is a bare container: it may not expose a usable Docker
-  # daemon. When Docker is absent this job does NOT silently skip — it prints a
-  # loud banner + workflow annotation with the exact copyable local command, and
-  # the limitation is documented in the PR body. When Docker is present it runs
-  # the real gate (boot + conformance with RUN_PROMPT=1 against the fake engine).
+  # The 'dev' Gitea runner is a bare container without a usable Docker daemon, so
+  # this job does NOT depend on docker compose. Instead it boots the facade
+  # directly with `node src/index.ts` on the fake engine (no secrets, no external
+  # calls) and runs the pinned suite against the facade's own HTTP surface
+  # (RUN_PROMPT=1 for the billing-invariant turn; the fake engine answers prompts
+  # for free). The nginx front door is not exercised here — that path stays in the
+  # GitHub demos-stack job; this limitation is documented in the PR body.
   conformance:
     runs-on: dev
     needs: test
@@ -44,70 +46,40 @@ jobs:
       - name: checkout
         run: |
           apt-get update -qq
-          apt-get install -y -qq git >/dev/null
+          apt-get install -y -qq git curl >/dev/null
           git clone --depth 1 "https://x-access-token:${{ github.token }}@gitea.ohdsh.com/dev/pi-api-facade.git" .
-      - name: Conformance gate (pinned)
-        id: gate
+      - name: Fetch pinned conformance kit
+        run: |
+          git clone --depth 1 https://github.com/litestartup-com/dsh-api-gateway.git gateway-src || \
+            git clone --depth 1 "https://x-access-token:${{ github.token }}@gitea.ohdsh.com/dev/dsh-api-facade.git" gateway-src
+          git -C gateway-src fetch --depth 1 origin 6225171cb30796daa53b2138da0d841e449065c7
+          git -C gateway-src checkout 6225171cb30796daa53b2138da0d841e449065c7
+      - name: Install dependencies
+        run: npm ci || npm install
+      - name: Conformance gate (fake engine, direct node boot)
         run: |
           set -euo pipefail
-          HAVE_DOCKER=0
-          if command -v docker >/dev/null 2>&1 && timeout 15 docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-            HAVE_DOCKER=1
-          fi
-
-          if [ "$HAVE_DOCKER" = 0 ]; then
-            # LOUD skip, never silent: surface the limitation and the exact local
-            # command in both a workflow annotation and a human-readable banner.
-            printf '::warning title=conformance-not-run::Pi conformance NOT run in CI — the dev Gitea runner has no usable Docker. Limitation documented in the PR body; run locally with the command logged in this job.\n'
-            echo
-            echo "================================================================"
-            echo " CONFORMANCE NOT RUN (dev runner has no Docker)"
-            echo " This is a LOUD skip, not a silent one. The pinned conformance"
-            echo " gate cannot boot the standalone facade stack here."
-            echo " Copyable local command:"
-            echo "   cp .env.example .env   # set PI_FACADE_ENGINE=fake, PI_FACADE_API_KEYS=ci-smoke-key"
-            echo "   git clone https://github.com/litestartup-com/dsh-api-gateway.git gateway-src"
-            echo "   git -C gateway-src checkout 6225171cb30796daa53b2138da0d841e449065c7"
-            echo "   mkdir -p workspaces"
-            echo "   docker compose up -d --build"
-            echo "   SMOKE_BASE=http://127.0.0.1:8090 SMOKE_KEY=ci-smoke-key RUN_PROMPT=1 \\"
-            echo "     node gateway-src/conformance/conformance.mjs --cwd /workspace/conformance"
-            echo "   docker compose down -v --remove-orphans"
-            echo "================================================================"
-            echo
-            exit 0
-          fi
-
-          # Fetch the pinned conformance kit (same commit the GitHub demos-stack job uses).
-          git clone https://github.com/litestartup-com/dsh-api-gateway.git gateway-src
-          git -C gateway-src checkout 6225171cb30796daa53b2138da0d841e449065c7
-
-          # Boot the standalone facade stack with the fake engine (no secrets, no external calls).
-          {
-            echo "PI_FACADE_ENGINE=fake"
-            echo "PI_FACADE_API_KEYS=ci-smoke-key"
-            echo "HTTP_PORT=8090"
-            echo "FACADE_VERSION=ci"
-            echo "HOST_UID=$(id -u)"
-            echo "HOST_GID=$(id -g)"
-          } > .env
-          mkdir -p workspaces
-          docker compose up -d --build
-          for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:8090/api-gw/v1/health >/dev/null 2>&1; then
-              echo "facade healthy behind nginx"; break
-            fi
-            sleep 2
-          done
-
-          # Frozen-contract conformance through the front door (RUN_PROMPT=1 for the
-          # billing-invariant turn; the fake engine answers prompts for free).
           mkdir -p workspaces/conformance
-          SMOKE_BASE=http://127.0.0.1:8090 SMOKE_KEY=ci-smoke-key RUN_PROMPT=1 \
-            node gateway-src/conformance/conformance.mjs --cwd /workspace/conformance
-      - name: Tear down
-        if: always()
-        run: |
-          if command -v docker >/dev/null 2>&1 && timeout 15 docker info >/dev/null 2>&1 && [ -f .env ]; then
-            docker compose down -v --remove-orphans || true
+          PI_FACADE_ENGINE=fake \
+          PI_FACADE_API_KEYS=ci-smoke-key \
+          PI_FACADE_PORT=3091 \
+          PI_AGENT_DIR="$(pwd)/.ci-agent-home" \
+            node src/index.ts > /tmp/pi-facade.log 2>&1 &
+          FACADE_PID=$!
+          trap 'kill "$FACADE_PID" 2>/dev/null || true' EXIT
+          healthy=0
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3091/api-gw/v1/health >/dev/null 2>&1; then
+              healthy=1
+              echo "facade healthy after ${i}s"
+              break
+            fi
+            sleep 1
+          done
+          if [ "$healthy" != 1 ]; then
+            echo "facade never became healthy" >&2
+            cat /tmp/pi-facade.log >&2 || true
+            exit 1
           fi
+          SMOKE_BASE=http://127.0.0.1:3091 SMOKE_KEY=ci-smoke-key RUN_PROMPT=1 \
+            node gateway-src/conformance/conformance.mjs --cwd "$(pwd)/workspaces/conformance"
