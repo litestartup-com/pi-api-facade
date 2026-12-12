@@ -128,6 +128,51 @@ Walks the manager's exact call pattern against the live facade with a real
 provider round (streaming, a real tool call, usage on the wire, history
 replay, pending-card surface). **It spends real tokens** — one small run.
 
+## Conformance (local reproduction)
+
+The frozen apiproxy contract is asserted by a cross-implementation conformance
+suite, single-sourced in the gateway repo (`litestartup-com/dsh-api-gateway`)
+and pinned by commit for reproducibility. It runs against a **live** facade
+stack (the standalone `docker-compose.yml` boots nginx + the facade on the fake
+engine — no secrets, no external calls). The same gate is wired into the Gitea
+CI (`.gitea/workflows/ci.yml` → `conformance` job).
+
+Copyable local command:
+
+```bash
+# 1. Fetch the pinned conformance kit (bump deliberately, never float).
+git clone https://github.com/litestartup-com/dsh-api-gateway.git gateway-src
+git -C gateway-src checkout 6225171cb30796daa53b2138da0d841e449065c7
+
+# 2. Boot the standalone stack with the fake engine (no secrets).
+{
+  echo "PI_FACADE_ENGINE=fake"
+  echo "PI_FACADE_API_KEYS=ci-smoke-key"
+  echo "HTTP_PORT=8090"
+  echo "HOST_UID=$(id -u)"
+  echo "HOST_GID=$(id -g)"
+} > .env
+mkdir -p workspaces
+docker compose up -d --build
+
+# 3. Run the conformance kit through the front door. RUN_PROMPT=1 adds the
+#    billing-invariant turn (the fake engine answers prompts for free).
+mkdir -p workspaces/conformance
+SMOKE_BASE=http://127.0.0.1:8090 SMOKE_KEY=ci-smoke-key RUN_PROMPT=1 \
+  node gateway-src/conformance/conformance.mjs --cwd /workspace/conformance
+
+# 4. Tear down.
+docker compose down -v --remove-orphans
+```
+
+> **Intranet limitation (this change set):** the sandbox this repo was edited in
+> has no Docker daemon and no `gateway-src` checkout, so the command above could
+> not be executed here and its real output is not pasted. The commands are the
+> exact ones the CI `conformance` job runs when Docker is present; reproduce them
+> verbatim on any host with a Docker daemon. The CI job never silently skips the
+> gate — when Docker is absent it emits a loud warning plus the same copyable
+> commands instead of pretending the gate ran.
+
 ## Restart / upgrade / rollback
 
 - **Restart**: stop the process, start again. Sessions persist as JSONL under
