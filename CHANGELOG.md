@@ -3,6 +3,25 @@
 All notable changes to this project are documented here.
 Format follows Keep a Changelog; versions follow SemVer.
 
+## [Unreleased]
+
+Pi SDK upgrade: `@earendil-works/pi-coding-agent` 1.6.0 → 1.8.0 (exact pin).
+
+### Changed
+
+- Pinned the Pi SDK to 1.8.0. The `@earendil-works/*` package set moves in
+  lockstep — `pi-coding-agent`, `pi-agent-core`, `pi-ai`, `pi-codemode`,
+  `pi-mcp`, `pi-schema`, `pi-telemetry`, `pi-tui` all 1.6.0 → 1.8.0 — with only
+  transitive refresh around them (`@aws-sdk/*` and `@smithy/*` patch bumps,
+  `@babel/runtime`, `@google/genai`, `bowser`, `cross-spawn`, `standardwebhooks`;
+  `@stablelib/base64` and `fast-sha256` dropped from the dependency tree). No
+  facade version bump, no tag, and no change to the northbound contract — a
+  dependency-only refresh carried over from the pi-sdk-180-1 upgrade.
+- `npm run check` green against 1.8.0: eslint + `tsc --noEmit` + 80 unit tests
+  (80 pass / 0 fail), including the offline SDK integration gates (text frames,
+  tool/approval round, cold history replay) and the recorded-round wire-frame
+  assertions — no event-shape regression.
+
 ## [0.2.1] - 2026-11-20
 
 Pi SDK upgrade: `@earendil-works/pi-coding-agent` 0.87.1 → 1.6.0 (exact pin).
